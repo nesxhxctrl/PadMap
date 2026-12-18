@@ -1,0 +1,764 @@
+name: Build PadMap APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create project files
+        run: |
+          set -e
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "PadMap"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.padmap.app"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.padmap.app"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:label="@string/app_name"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".PadService"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRequestFilterKeyEvents"
+              android:canPerformGestures="true"
+              android:canRequestFilterKeyEvents="true"
+              android:description="@string/service_desc"
+              android:notificationTimeout="100" />
+          EOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">PadMap</string>
+              <string name="service_desc">Преобразует нажатия кнопок геймпада в касания экрана в выбранных местах.</string>
+          </resources>
+          EOF
+          mkdir -p app/src/main/java/com/padmap/app
+          cat > app/src/main/java/com/padmap/app/Btns.kt <<'EOF'
+          package com.padmap.app
+
+          import android.view.KeyEvent
+
+          data class Btn(val id: Int, val label: String, val dx: Float, val dy: Float)
+
+          object Btns {
+              const val STICK = -1
+
+              val all: List<Btn> = listOf(
+                  Btn(KeyEvent.KEYCODE_BUTTON_A, "×", 0.88f, 0.80f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_B, "○", 0.94f, 0.65f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_X, "□", 0.82f, 0.65f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_Y, "△", 0.88f, 0.50f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_L1, "L1", 0.06f, 0.25f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_R1, "R1", 0.94f, 0.25f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_L2, "L2", 0.06f, 0.12f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_R2, "R2", 0.94f, 0.12f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_THUMBL, "L3", 0.20f, 0.90f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_THUMBR, "R3", 0.80f, 0.90f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_SELECT, "SH", 0.42f, 0.08f),
+                  Btn(KeyEvent.KEYCODE_BUTTON_START, "OP", 0.58f, 0.08f),
+                  Btn(STICK, "D-pad", 0.15f, 0.70f)
+              )
+
+              val byId: Map<Int, Btn> = all.associateBy { it.id }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/padmap/app
+          cat > app/src/main/java/com/padmap/app/Cfg.kt <<'EOF'
+          package com.padmap.app
+
+          import android.content.Context
+          import android.content.SharedPreferences
+
+          object Cfg {
+              fun p(c: Context): SharedPreferences =
+                  c.getSharedPreferences("padmap", Context.MODE_PRIVATE)
+
+              fun getX(c: Context, id: Int): Float = p(c).getFloat("x$id", Btns.byId.getValue(id).dx)
+
+              fun getY(c: Context, id: Int): Float = p(c).getFloat("y$id", Btns.byId.getValue(id).dy)
+
+              fun setPos(c: Context, id: Int, x: Float, y: Float) {
+                  p(c).edit().putFloat("x$id", x).putFloat("y$id", y).apply()
+              }
+
+              fun radius(c: Context): Float = p(c).getFloat("radius", 0.10f)
+
+              fun addRadius(c: Context, d: Float) {
+                  val r = (radius(c) + d).coerceIn(0.03f, 0.30f)
+                  p(c).edit().putFloat("radius", r).apply()
+              }
+
+              fun reset(c: Context) {
+                  val e = p(c).edit()
+                  for (b in Btns.all) {
+                      e.remove("x${b.id}")
+                      e.remove("y${b.id}")
+                  }
+                  e.remove("radius")
+                  e.apply()
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/padmap/app
+          cat > app/src/main/java/com/padmap/app/MarkerView.kt <<'EOF'
+          package com.padmap.app
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.view.MotionEvent
+          import android.view.View
+          import kotlin.math.hypot
+          import kotlin.math.max
+          import kotlin.math.min
+
+          class MarkerView(context: Context, private val svc: PadService) : View(context) {
+
+              var edit: Boolean = false
+                  set(v) {
+                      field = v
+                      invalidate()
+                  }
+
+              var visibleMarkers: Boolean = true
+                  set(v) {
+                      field = v
+                      invalidate()
+                  }
+
+              var level: Int = 25
+                  set(v) {
+                      field = v
+                      invalidate()
+                  }
+
+              private val dp = resources.displayMetrics.density
+              private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+              private val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  style = Paint.Style.STROKE
+                  strokeWidth = 2f * dp
+              }
+              private val textP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  textAlign = Paint.Align.CENTER
+                  textSize = 14f * dp
+              }
+              private val btnR = 24f * dp
+              private val minus = RectF()
+              private val done = RectF()
+              private val plus = RectF()
+              private var dragId: Int? = null
+
+              override fun onDraw(canvas: Canvas) {
+                  if (!visibleMarkers && !edit) return
+                  var a = level * 255 / 100
+                  if (edit) {
+                      canvas.drawColor(Color.argb(50, 0, 0, 0))
+                      a = max(a, 150)
+                  }
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  for (b in Btns.all) {
+                      val cx = Cfg.getX(context, b.id) * w
+                      val cy = Cfg.getY(context, b.id) * h
+                      fillP.color = Color.argb(a / 3, 255, 255, 255)
+                      canvas.drawCircle(cx, cy, btnR, fillP)
+                      lineP.color = Color.argb(a, 255, 255, 255)
+                      canvas.drawCircle(cx, cy, btnR, lineP)
+                      textP.color = Color.argb(a, 255, 255, 255)
+                      canvas.drawText(b.label, cx, cy + textP.textSize / 3f, textP)
+                      if (b.id == Btns.STICK) {
+                          canvas.drawCircle(cx, cy, Cfg.radius(context) * min(w, h), lineP)
+                      }
+                  }
+                  if (edit) drawToolbar(canvas, w)
+              }
+
+              private fun drawToolbar(canvas: Canvas, w: Float) {
+                  val bw = 90f * dp
+                  val bh = 40f * dp
+                  val gap = 10f * dp
+                  val top = 24f * dp
+                  val left = (w - (3 * bw + 2 * gap)) / 2f
+                  minus.set(left, top, left + bw, top + bh)
+                  done.set(left + bw + gap, top, left + 2 * bw + gap, top + bh)
+                  plus.set(left + 2 * (bw + gap), top, left + 2 * (bw + gap) + bw, top + bh)
+
+                  fillP.color = Color.argb(220, 30, 30, 30)
+                  textP.color = Color.WHITE
+                  val items = listOf(minus to "R −", done to "Готово", plus to "R +")
+                  for ((r, t) in items) {
+                      canvas.drawRoundRect(r, 8f * dp, 8f * dp, fillP)
+                      canvas.drawText(t, r.centerX(), r.centerY() + textP.textSize / 3f, textP)
+                  }
+                  textP.textSize = 12f * dp
+                  canvas.drawText(
+                      "Тяни кружки пальцем. R — размер круга D-pad",
+                      w / 2f, top + bh + 22f * dp, textP
+                  )
+                  textP.textSize = 14f * dp
+              }
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  if (!edit) return false
+                  val x = e.x
+                  val y = e.y
+                  when (e.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          if (done.contains(x, y)) {
+                              svc.setEdit(false)
+                              return true
+                          }
+                          if (minus.contains(x, y)) {
+                              Cfg.addRadius(context, -0.01f)
+                              invalidate()
+                              return true
+                          }
+                          if (plus.contains(x, y)) {
+                              Cfg.addRadius(context, 0.01f)
+                              invalidate()
+                              return true
+                          }
+                          var best: Int? = null
+                          var bd = btnR * 2f
+                          for (b in Btns.all) {
+                              val d = hypot(
+                                  x - Cfg.getX(context, b.id) * width,
+                                  y - Cfg.getY(context, b.id) * height
+                              )
+                              if (d < bd) {
+                                  bd = d
+                                  best = b.id
+                              }
+                          }
+                          dragId = best
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          val id = dragId
+                          if (id != null && width > 0 && height > 0) {
+                              Cfg.setPos(
+                                  context, id,
+                                  (x / width).coerceIn(0f, 1f),
+                                  (y / height).coerceIn(0f, 1f)
+                              )
+                              invalidate()
+                          }
+                      }
+                      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragId = null
+                  }
+                  return true
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/padmap/app
+          cat > app/src/main/java/com/padmap/app/PadService.kt <<'EOF'
+          package com.padmap.app
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.content.Intent
+          import android.graphics.Path
+          import android.graphics.PixelFormat
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.InputDevice
+          import android.view.KeyEvent
+          import android.view.WindowManager
+          import android.view.accessibility.AccessibilityEvent
+          import kotlin.math.hypot
+          import kotlin.math.min
+
+          private class Hold(var cx: Float, var cy: Float, var tx: Float, var ty: Float) {
+              var stroke: GestureDescription.StrokeDescription? = null
+              var released: Boolean = false
+          }
+
+          class PadService : AccessibilityService() {
+
+              companion object {
+                  @Volatile
+                  var instance: PadService? = null
+                  private const val SEG = 50L
+              }
+
+              private val handler = Handler(Looper.getMainLooper())
+              private var wm: WindowManager? = null
+              private var view: MarkerView? = null
+              private var lp: WindowManager.LayoutParams? = null
+              private var editMode = false
+
+              private val holds = LinkedHashMap<Int, Hold>()
+              private val ending = ArrayList<Hold>()
+              private var busy = false
+
+              private var pu = false
+              private var pd = false
+              private var pl = false
+              private var pr = false
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  instance = this
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  addOverlay()
+                  refresh()
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+              override fun onInterrupt() {}
+
+              override fun onUnbind(intent: Intent?): Boolean {
+                  cleanup()
+                  return super.onUnbind(intent)
+              }
+
+              override fun onDestroy() {
+                  cleanup()
+                  super.onDestroy()
+              }
+
+              private fun cleanup() {
+                  instance = null
+                  try {
+                      val v = view
+                      if (v != null) wm?.removeView(v)
+                  } catch (_: Exception) {
+                  }
+                  view = null
+              }
+
+              private fun flags(touch: Boolean): Int {
+                  var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                  if (!touch) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                  return f
+              }
+
+              private fun addOverlay() {
+                  if (view != null) return
+                  val v = MarkerView(this, this)
+                  val p = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      flags(false),
+                      PixelFormat.TRANSLUCENT
+                  )
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      p.layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  wm?.addView(v, p)
+                  view = v
+                  lp = p
+              }
+
+              fun refresh() {
+                  handler.post {
+                      val v = view
+                      val p = lp
+                      if (v != null && p != null) {
+                          val c = Cfg.p(this)
+                          v.level = c.getInt("alpha", 25)
+                          v.visibleMarkers = c.getBoolean("show", true)
+                          v.edit = editMode
+                          p.flags = flags(editMode)
+                          try {
+                              wm?.updateViewLayout(v, p)
+                          } catch (_: Exception) {
+                          }
+                      }
+                  }
+              }
+
+              fun setEdit(b: Boolean) {
+                  editMode = b
+                  refresh()
+              }
+
+              private fun pos(id: Int): Pair<Float, Float>? {
+                  val v = view ?: return null
+                  val loc = IntArray(2)
+                  v.getLocationOnScreen(loc)
+                  return Pair(
+                      loc[0] + Cfg.getX(this, id) * v.width,
+                      loc[1] + Cfg.getY(this, id) * v.height
+                  )
+              }
+
+              override fun onKeyEvent(e: KeyEvent): Boolean {
+                  if (editMode || !Cfg.p(this).getBoolean("enabled", true)) return false
+                  val dev = e.device ?: return false
+                  if ((dev.sources and InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD) return false
+
+                  val code = e.keyCode
+                  val isDpad = code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN ||
+                      code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                  if (!isDpad && !Btns.byId.containsKey(code)) return false
+
+                  val down = e.action == KeyEvent.ACTION_DOWN
+                  if (down && e.repeatCount > 0) return true
+
+                  when (code) {
+                      KeyEvent.KEYCODE_DPAD_UP -> { pu = down; updateStick() }
+                      KeyEvent.KEYCODE_DPAD_DOWN -> { pd = down; updateStick() }
+                      KeyEvent.KEYCODE_DPAD_LEFT -> { pl = down; updateStick() }
+                      KeyEvent.KEYCODE_DPAD_RIGHT -> { pr = down; updateStick() }
+                      else -> button(code, down)
+                  }
+                  return true
+              }
+
+              private fun button(code: Int, down: Boolean) {
+                  if (down) {
+                      val p = pos(code) ?: return
+                      startHold(code, Hold(p.first, p.second, p.first, p.second))
+                  } else {
+                      holds[code]?.released = true
+                  }
+                  pump()
+              }
+
+              private fun startHold(key: Int, h: Hold) {
+                  val old = holds[key]
+                  if (old != null) {
+                      old.released = true
+                      if (old.stroke != null) ending.add(old)
+                  }
+                  holds[key] = h
+              }
+
+              private fun updateStick() {
+                  val vx = (if (pr) 1 else 0) - (if (pl) 1 else 0)
+                  val vy = (if (pd) 1 else 0) - (if (pu) 1 else 0)
+                  if (vx == 0 && vy == 0) {
+                      holds[Btns.STICK]?.released = true
+                      pump()
+                      return
+                  }
+                  val p = pos(Btns.STICK) ?: return
+                  val v = view ?: return
+                  val r = Cfg.radius(this) * min(v.width, v.height)
+                  val len = hypot(vx.toFloat(), vy.toFloat())
+                  val tx = p.first + vx / len * r
+                  val ty = p.second + vy / len * r
+                  val h = holds[Btns.STICK]
+                  if (h == null || h.released) {
+                      startHold(Btns.STICK, Hold(p.first, p.second, tx, ty))
+                  } else {
+                      h.tx = tx
+                      h.ty = ty
+                  }
+                  pump()
+              }
+
+              private fun pump() {
+                  if (busy) return
+                  val list = ArrayList<Hold>(ending)
+                  ending.clear()
+                  list.addAll(holds.values)
+                  if (list.isEmpty()) return
+                  val use = list.take(9)
+
+                  val b = GestureDescription.Builder()
+                  for (h in use) {
+                      val cont = !h.released
+                      val path = Path()
+                      path.moveTo(h.cx, h.cy)
+                      if (h.tx != h.cx || h.ty != h.cy) path.lineTo(h.tx, h.ty)
+                      val prev = h.stroke
+                      val ns = if (prev == null) {
+                          GestureDescription.StrokeDescription(path, 0L, SEG, cont)
+                      } else {
+                          prev.continueStroke(path, 0L, SEG, cont)
+                      }
+                      h.stroke = ns
+                      h.cx = h.tx
+                      h.cy = h.ty
+                      b.addStroke(ns)
+                  }
+                  holds.entries.removeAll { it.value.released && use.contains(it.value) }
+
+                  busy = true
+                  val ok = dispatchGesture(
+                      b.build(),
+                      object : AccessibilityService.GestureResultCallback() {
+                          override fun onCompleted(gestureDescription: GestureDescription?) {
+                              busy = false
+                              pump()
+                          }
+
+                          override fun onCancelled(gestureDescription: GestureDescription?) {
+                              busy = false
+                              holds.clear()
+                              ending.clear()
+                          }
+                      },
+                      handler
+                  )
+                  if (!ok) {
+                      busy = false
+                      holds.clear()
+                      ending.clear()
+                  }
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/padmap/app
+          cat > app/src/main/java/com/padmap/app/MainActivity.kt <<'EOF'
+          package com.padmap.app
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.graphics.Typeface
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.Switch
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+
+              private lateinit var status: TextView
+
+              override fun onCreate(state: Bundle?) {
+                  super.onCreate(state)
+                  val dp = resources.displayMetrics.density
+                  val pad = (16 * dp).toInt()
+                  val c = Cfg.p(this)
+
+                  val col = LinearLayout(this)
+                  col.orientation = LinearLayout.VERTICAL
+                  col.setPadding(pad, pad * 2, pad, pad)
+
+                  fun label(t: String, size: Float, bold: Boolean): TextView {
+                      val v = TextView(this)
+                      v.text = t
+                      v.textSize = size
+                      if (bold) v.setTypeface(v.typeface, Typeface.BOLD)
+                      v.setPadding(0, pad / 2, 0, pad / 2)
+                      return v
+                  }
+
+                  fun btn(t: String, onClick: () -> Unit): Button {
+                      val v = Button(this)
+                      v.text = t
+                      v.isAllCaps = false
+                      v.setOnClickListener { onClick() }
+                      return v
+                  }
+
+                  fun sw(t: String, key: String, def: Boolean): Switch {
+                      val v = Switch(this)
+                      v.text = t
+                      v.isChecked = c.getBoolean(key, def)
+                      v.setPadding(0, pad / 2, 0, pad / 2)
+                      v.setOnCheckedChangeListener { _, checked ->
+                          c.edit().putBoolean(key, checked).apply()
+                          PadService.instance?.refresh()
+                      }
+                      return v
+                  }
+
+                  col.addView(label("PadMap", 26f, true))
+                  status = label("", 16f, true)
+                  col.addView(status)
+
+                  col.addView(
+                      label(
+                          "1. Подключи DualShock 4 по Bluetooth.\n" +
+                              "2. Нажми кнопку ниже и включи службу PadMap в специальных возможностях.\n" +
+                              "   Если переключатель серый: Настройки → Приложения → PadMap → ⋮ → " +
+                              "«Разрешить ограниченные настройки».\n" +
+                              "3. Нажми «Расставить кнопки», открой игру, перетащи кружки на нужные места " +
+                              "и нажми «Готово».",
+                          14f, false
+                      )
+                  )
+
+                  col.addView(btn("Открыть настройки специальных возможностей") {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  })
+
+                  col.addView(btn("Расставить кнопки") {
+                      val s = PadService.instance
+                      if (s == null) {
+                          Toast.makeText(this, "Сначала включи службу PadMap", Toast.LENGTH_LONG).show()
+                      } else {
+                          s.setEdit(true)
+                          Toast.makeText(this, "Открой игру и расставь кружки", Toast.LENGTH_LONG).show()
+                          moveTaskToBack(true)
+                      }
+                  })
+
+                  col.addView(btn("Сбросить расположение") {
+                      Cfg.reset(this)
+                      PadService.instance?.refresh()
+                  })
+
+                  col.addView(sw("Управление геймпадом включено", "enabled", true))
+                  col.addView(sw("Показывать кружки в игре", "show", true))
+
+                  col.addView(label("Заметность кружков (слева — почти невидимые)", 14f, false))
+                  val sb = SeekBar(this)
+                  sb.max = 100
+                  sb.progress = c.getInt("alpha", 25)
+                  sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                          c.edit().putInt("alpha", value).apply()
+                          PadService.instance?.refresh()
+                      }
+
+                      override fun onStartTrackingTouch(bar: SeekBar?) {}
+
+                      override fun onStopTrackingTouch(bar: SeekBar?) {}
+                  })
+                  col.addView(sb)
+
+                  col.addView(
+                      label(
+                          "D-pad крестовины работает как виртуальный джойстик: кружок D-pad — его центр, " +
+                              "большой круг вокруг — радиус отклонения.",
+                          13f, false
+                      )
+                  )
+
+                  val scroll = ScrollView(this)
+                  scroll.addView(col)
+                  setContentView(scroll)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  status.text = if (PadService.instance != null) {
+                      "Служба работает"
+                  } else {
+                      "Служба выключена"
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk PadMap.apk
+          gh release create "build-${{ github.run_number }}" PadMap.apk --repo "${{ github.repository }}" --title "PadMap build ${{ github.run_number }}" --notes "Debug APK"
